@@ -253,7 +253,7 @@
      Copies live in their own key, so they survive a bad save of the main one;
      they do not survive the browser clearing the site, which is what Export
      is for. */
-  var APP_BUILD = 'warroom-v38';   /* bump with CACHE in sw.js */
+  var APP_BUILD = 'warroom-v39';   /* bump with CACHE in sw.js */
   var SNAP_KEY = 'warroom.snapshots';
   var SNAP_MAX = 6;
   function countsOf(o) {
@@ -265,13 +265,31 @@
     try { var a = JSON.parse(localStorage.getItem(SNAP_KEY) || '[]'); return Array.isArray(a) ? a : []; }
     catch (e) { return []; }
   }
+  /* A show script is thousands of words and there is one per game, so six
+     copies of the program is six copies of every script ever written. A
+     script that has not been edited is rebuilt from the game whenever it is
+     opened, so a copy keeps only the ones somebody actually typed into.
+     That is most of the weight of a backup, gone, for nothing lost. */
+  function slimForCopy(o) {
+    var out;
+    try { out = JSON.parse(JSON.stringify(o)); } catch (e) { return o; }
+    (out.games || []).forEach(function (g) {
+      var edited = !!g.script && g.script !== g.scriptAuto;
+      delete g.scriptAuto;
+      if (!edited) delete g.script;
+    });
+    return out;
+  }
+
   function takeSnapshot(raw, why) {
     var o;
     try { o = JSON.parse(raw); } catch (e) { return false; }
     var c = countsOf(o);
     if (!hasData(c)) return false;
-    var list = snapshots().filter(function (x) { return x && x.raw !== raw; });
-    list.unshift({ at: Date.now(), why: why, build: APP_BUILD, counts: c, school: (o.school && o.school.name) || '', season: o.season || '', raw: raw });
+    /* counts come from the whole program; only the stored copy is slimmed */
+    var slim = JSON.stringify(slimForCopy(o));
+    var list = snapshots().filter(function (x) { return x && x.raw !== slim; });
+    list.unshift({ at: Date.now(), why: why, build: APP_BUILD, counts: c, school: (o.school && o.school.name) || '', season: o.season || '', raw: slim });
     list = list.slice(0, SNAP_MAX);
     /* storage is small; give up the oldest copies rather than the newest */
     while (list.length) {
@@ -280,6 +298,41 @@
     }
     return false;
   }
+  /* Returns true when the save got through after giving something up. */
+  function freeSpaceAndRetry() {
+    var list = snapshots();
+    while (list.length) {
+      list.pop();
+      try {
+        localStorage.setItem(SNAP_KEY, JSON.stringify(list));
+        localStorage.setItem(STORE_KEY, JSON.stringify(state));
+        toast(list.length
+          ? 'Storage was full, so the oldest automatic copies were dropped. Your data is saved.'
+          : 'Storage was full, so the automatic copies were dropped. Your data is saved — export a backup from Settings.');
+        return true;
+      } catch (e2) {}
+    }
+    /* Nothing left to drop. One last try with no copies at all. */
+    try {
+      localStorage.removeItem(SNAP_KEY);
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      toast('Storage was full, so the automatic copies were dropped. Your data is saved — export a backup from Settings.');
+      return true;
+    } catch (e3) {}
+    return false;
+  }
+
+  /* Rough, and rough is enough: a browser will not say what it has given
+     this site, and the number is here to be acted on, not audited. */
+  function storageUsed() {
+    var live = 0, copies = 0, count = 0;
+    try { live = (localStorage.getItem(STORE_KEY) || '').length; } catch (e) {}
+    try { copies = (localStorage.getItem(SNAP_KEY) || '').length; } catch (e) {}
+    try { count = snapshots().length; } catch (e) {}
+    return { live: live, copies: copies, count: count, total: live + copies, budget: 5 * 1024 * 1024 };
+  }
+  function kb(n) { return n >= 1024 * 1024 ? (Math.round(n / 1024 / 1024 * 10) / 10) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+
   function snapshotNow(why) {
     try { var raw = localStorage.getItem(STORE_KEY); if (raw) return takeSnapshot(raw, why); } catch (e) {}
     return false;
@@ -310,7 +363,14 @@
       }
       localStorage.setItem(STORE_KEY, JSON.stringify(state));
     }
-    catch (e) { toast('Could not save — storage is full or blocked.'); }
+    catch (e) {
+      /* The automatic copies exist to protect this data. Letting them fill
+         the drive so that the live save fails is the one way they can
+         destroy it instead, so they go first, oldest first, and only when
+         there is nothing left to give up does it say it could not save. */
+      if (freeSpaceAndRetry()) return;
+      toast('Could not save — storage is full. Export a backup from Settings, then start a new season.');
+    }
   }
 
   /* ---------- the count ---------- */
@@ -5264,6 +5324,17 @@
       '<p class="box-help">' + (lastExport ? 'Last exported ' + esc(snapLabel({ at: lastExport })) + '.' : 'Never exported.') +
         ' Updates never touch your data, but a browser can clear a site it has not seen in a while (Safari does after about a week), and only an exported file survives that.</p>' +
       '<p class="box-help">Running build <b>' + esc(APP_BUILD) + '</b>. If that is not the newest one, close the app completely and open it again.</p>' +
+      (function () {
+        /* A browser gives a site a few megabytes and says nothing until it
+           runs out. Showing the number means "out of storage" is never the
+           first anybody hears of it. */
+        var u = storageUsed();
+        if (!u.total) return '';
+        var pct = Math.round(u.total / u.budget * 100);
+        return '<p class="box-help">Using about <b>' + kb(u.total) + '</b> of the few megabytes this browser allows: ' +
+          kb(u.live) + ' of program and scripts, ' + kb(u.copies) + ' in ' + u.count + ' ' + plural(u.count, 'automatic copy', 'automatic copies') + '.' +
+          (pct >= 70 ? ' <b>That is ' + pct + '% of the room there is.</b> Export a backup, and drop the copies below if you need the space.' : '') + '</p>';
+      })() +
       '<div class="side-title">Automatic copies</div>' +
       (snaps.length
         ? '<div class="snap-list">' + snaps.map(function (sn, i) {
@@ -6468,6 +6539,8 @@
     seasonContext: seasonContext,
     snapshots: snapshots,
     takeSnapshot: takeSnapshot,
+    save: save,
+    storageUsed: storageUsed,
     spoken: spoken,
     boxOf: boxOf,
     coachCase: coachCase,

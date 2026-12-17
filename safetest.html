@@ -64,7 +64,7 @@ if (CORRUPT) {
     var snaps = W.snapshots();
     ok(snaps.length === 1 && snaps[0].why === 'Before the app updated', 'the first open of a new build copies the data first', JSON.stringify(snaps.map(function (x) { return x.why; })));
     ok(snaps[0] && snaps[0].counts.players === 2 && snaps[0].counts.games === 1, 'the copy knows what it holds');
-    ok(localStorage.getItem('warroom.build') === 'warroom-v38', 'and the build is recorded, so it is not copied again on every open', localStorage.getItem('warroom.build'));
+    ok(localStorage.getItem('warroom.build') === 'warroom-v39', 'and the build is recorded, so it is not copied again on every open', localStorage.getItem('warroom.build'));
 
     /* --- a save that would empty the program --- */
     st.players = []; st.recruits = []; st.games = [];
@@ -109,11 +109,66 @@ if (CORRUPT) {
     ok(all.length === 6 && all[0].why === 'Filler 9', 'at most six copies, the newest first', all.length + ' ' + all[0].why);
     ok(!W.takeSnapshot(JSON.stringify({ players: [], recruits: [], games: [] }), 'Empty'), 'an empty program is not worth a copy');
 
+    /* --- a copy carries the program, not every script ever written -----
+       A show script is thousands of words and there is one per game, so six
+       copies of the program was six copies of all of them. */
+    localStorage.removeItem('warroom.snapshots');
+    var longScript = 'WHITCOMB: ' + new Array(400).join('words and more words ');
+    var withScripts = JSON.stringify({
+      v: 1, school: { name: 'Baylor' }, season: 2028, players: [{ id: 'p1', name: 'A', pos: 'QB' }],
+      recruits: [], storylines: [], history: [],
+      games: [
+        { id: 'a', season: 2028, week: 1, opponent: 'TCU', script: longScript, scriptAuto: longScript },
+        { id: 'b', season: 2028, week: 2, opponent: 'Iowa', script: longScript + ' EDITED BY HAND', scriptAuto: longScript }
+      ]
+    });
+    ok(W.takeSnapshot(withScripts, 'With scripts'), 'a program with scripts in it is copied');
+    var copy = W.snapshots()[0];
+    ok(copy.raw.length < withScripts.length * 0.6, 'and the copy is a fraction of the size', copy.raw.length + ' of ' + withScripts.length);
+    var back = JSON.parse(copy.raw);
+    ok(!back.games[0].script && !back.games[0].scriptAuto, 'a script nobody edited is left out, because opening the game writes it again');
+    ok(/EDITED BY HAND/.test(back.games[1].script || ''), 'a script somebody typed into is kept, because nothing else can write it again');
+    ok(back.players.length === 1 && back.school.name === 'Baylor', 'and everything that is not a script is still there');
+    ok(copy.counts.games === 2, 'the copy still says what is in it', JSON.stringify(copy.counts));
+
+    /* --- a full drive costs the copies, never the data ----------------
+       The copies exist to protect this program. Filling the drive so the
+       real save fails is the one way they could destroy it instead. */
+    for (var sn = 0; sn < 5; sn++) W.takeSnapshot(JSON.stringify({ players: [{ id: 'x' + sn }], recruits: [], games: [], school: { name: 'Copy ' + sn } }), 'Copy ' + sn);
+    var had = W.snapshots().length;
+    ok(had >= 3, 'there are several copies to give up', had);
+
+    W.state().school.name = 'Saved Under Pressure';
+    var realSet = localStorage.setItem.bind(localStorage);
+    var refusals = 0;
+    /* A full drive, modelled the way one behaves: the program fits only
+       once the copies are small enough to leave room for it. */
+    localStorage.setItem = function (k, v) {
+      if (k === 'warroom.v1' && (localStorage.getItem('warroom.snapshots') || '').length > 120) {
+        refusals++;
+        throw new Error('QuotaExceededError');
+      }
+      return realSet(k, v);
+    };
+    W.save();
+    localStorage.setItem = realSet;
+    ok(refusals > 0, 'the test really did refuse the save while the copies were there', refusals + ' refusals');
+    ok(JSON.parse(localStorage.getItem('warroom.v1')).school.name === 'Saved Under Pressure',
+      'a save that will not fit drops the automatic copies and goes through', (JSON.parse(localStorage.getItem('warroom.v1')).school || {}).name);
+    ok(W.snapshots().length < had, 'the copies are what was given up, not the data', W.snapshots().length + ' left of ' + had);
+    ok(/Storage was full/.test(q('#toast').textContent), 'and it says what it did rather than failing quietly', q('#toast').textContent);
+
+    /* and the number is on screen before any of that happens */
+    var used = W.storageUsed();
+    ok(used.total > 0 && used.live > 0, 'Settings can say how much room is being used', JSON.stringify({ live: used.live, copies: used.copies }));
+    W.setView('settings');
+    ok(/Using about/.test(q('#view').textContent), 'and it says so', (q('#view').textContent.match(/Using about[^.]*\./) || [''])[0]);
+
     /* --- which build is running, and the offer to pick up a newer one -----
        A phone keeps serving the copy it installed, so somebody can tap a
        button that was fixed hours ago and still hit the old bug. */
     W.setView('settings');
-    ok(/Running build/.test(q('#view').textContent) && q('#view').textContent.indexOf('warroom-v38') >= 0,
+    ok(/Running build/.test(q('#view').textContent) && q('#view').textContent.indexOf('warroom-v39') >= 0,
       'Settings says which build is running', (q('#view').textContent.match(/Running build[^.]*/) || [''])[0]);
 
     W.updateReady();
