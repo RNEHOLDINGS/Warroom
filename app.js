@@ -253,7 +253,7 @@
      Copies live in their own key, so they survive a bad save of the main one;
      they do not survive the browser clearing the site, which is what Export
      is for. */
-  var APP_BUILD = 'warroom-v39';   /* bump with CACHE in sw.js */
+  var APP_BUILD = 'warroom-v40';   /* bump with CACHE in sw.js */
   var SNAP_KEY = 'warroom.snapshots';
   var SNAP_MAX = 6;
   function countsOf(o) {
@@ -953,10 +953,20 @@
     var car = num(/(\d+) carries/); if (car != null) st.carries = car;
     var cat = num(/(\d+) (?:catches|receptions?)/); if (cat != null) st.catches = cat;
     var tk2 = num(/(\d+) tackles?\b/); if (tk2 != null) st.tackles = tk2;
+    /* Sacks go to whoever the line says they go to. "Allowed" or "given up"
+       is a sack conceded whatever the position, and a lineman never records
+       one of his own -- that is the whole job. */
+    var skAllowed = num(/(\d+(?:\.\d+)?) sacks? (?:allowed|given up|surrendered|conceded)/);
+    if (skAllowed == null) skAllowed = num(/(?:allowed|gave up|surrendered|conceded) (\d+(?:\.\d+)?) sacks?/);
     var sk = num(/(\d+(?:\.\d+)?) sacks?\b/);
     if (sk == null) sk = num(/sacked (\d+) times?/);
     if (sk == null) sk = num(/(\d+) times? sacked/);
-    if (sk != null) { if (grp === 'QB') st.sacked = sk; else st.sacks = sk; }
+    if (skAllowed != null) { st.sacksAllowed = skAllowed; }
+    else if (sk != null) {
+      if (grp === 'QB') st.sacked = sk;
+      else if (grp === 'OL') st.sacksAllowed = sk;
+      else st.sacks = sk;
+    }
     var pb = num(/(\d+) pass breakups?/); if (pb != null) st.pbu = pb;
     var fum = num(/(\d+) fumbles?\b/); if (fum != null) st.fumbles = fum;
     var dr = num(/(\d+) drops?\b/); if (dr != null) st.drops = dr;
@@ -1457,6 +1467,93 @@
       defInts: lead(function (r) { return r.t.defInts; })
     };
     return { list: all, byKey: by, leaders: leaders, games: games.length };
+  }
+
+  /* ---------- the record book ----------
+     Every performance ever typed in is already here, filed under the game
+     it happened in. Nobody has to keep a separate record of a career: it
+     is the same lines, added up across seasons instead of within one. */
+
+  /* Rough worth of an afternoon, for sorting one against another. A grade
+     says how good it was for that position; this says how much of it there
+     was, which is what breaks a tie between two fours. */
+  function perfWeight(st) {
+    if (!st) return 0;
+    return (st.passYds || 0) * 0.6 + (st.rushYds || 0) + (st.recYds || 0) +
+      ((st.passTd || 0) + (st.rushTd || 0) + (st.recTd || 0)) * 40 +
+      (st.tackles || 0) * 8 + (st.sacks || 0) * 30 + (st.defInts || 0) * 40 +
+      (st.tfl || 0) * 12 + (st.ff || 0) * 20 - (st.ints || 0) * 25;
+  }
+
+  function careerPlayers() {
+    var by = {}, S = quarterScale();
+    var add = function (t, k, v) { if (v != null) t[k] = (t[k] || 0) + v; };
+    var games = state.games.slice().sort(function (a, b) {
+      return (int(a.season, 0, 9999) - int(b.season, 0, 9999)) || (int(a.week, 0, 99) - int(b.week, 0, 99));
+    });
+    games.forEach(function (x) {
+      (x.performances || []).forEach(function (p) {
+        if (!p.name) return;
+        var key = p.name.trim().toLowerCase();
+        var rec = by[key] || (by[key] = {
+          name: p.name.trim(), key: key, games: 0, standouts: 0, roughs: 0, pos: p.pos,
+          t: {}, seasons: {}, best: null, first: x.season, last: x.season
+        });
+        rec.games++;
+        rec.last = x.season;
+        rec.seasons[x.season] = (rec.seasons[x.season] || 0) + 1;
+        if (p.verdict === 'standout') rec.standouts++;
+        if (p.verdict === 'struggled') rec.roughs++;
+        if (p.pos) rec.pos = p.pos;
+        var st = statsOf(p.line, p.pos);
+        rec.group = st.group;
+        ['passYds', 'passTd', 'ints', 'rushYds', 'rushTd', 'carries', 'catches', 'recYds', 'recTd',
+         'tackles', 'sacks', 'tfl', 'defInts', 'pbu', 'ff', 'fgMade', 'fgAtt'].forEach(function (k) { add(rec.t, k, st[k]); });
+        var G = gradeLine(p, S);
+        var w = perfWeight(st);
+        var day = { grade: G ? G.overall : 0, label: G ? G.label : '', weight: w, line: p.line,
+          season: x.season, week: x.week, opponent: x.opponent, home: !!x.home, result: x.result,
+          name: rec.name, pos: rec.pos };
+        if (!rec.best || day.grade > rec.best.grade || (day.grade === rec.best.grade && day.weight > rec.best.weight)) rec.best = day;
+      });
+    });
+    var all = Object.keys(by).map(function (k) { return by[k]; });
+    all.forEach(function (r) { r.seasonCount = Object.keys(r.seasons).length; });
+    return { list: all, byKey: by };
+  }
+
+  /* Season by season, from the games themselves. */
+  function programSeasons() {
+    var by = {};
+    state.games.forEach(function (x) {
+      var row = by[x.season] || (by[x.season] = { season: x.season, w: 0, l: 0, t: 0, games: [] });
+      if (x.result === 'W') row.w++; else if (x.result === 'L') row.l++; else row.t++;
+      row.games.push(x);
+    });
+    (state.history || []).forEach(function (hRow) {
+      var row = by[hRow.season] || (by[hRow.season] = { season: hRow.season, w: 0, l: 0, t: 0, games: [] });
+      row.history = hRow;
+    });
+    return Object.keys(by).map(function (k) { return by[k]; })
+      .sort(function (a, b) { return int(b.season, 0, 9999) - int(a.season, 0, 9999); });
+  }
+
+  /* Everybody who has left, with what they actually did while they were
+     here. A name and a reason is a leavers' list; this is an alumni list. */
+  function alumni() {
+    var careers = careerPlayers().byKey;
+    var out = [];
+    (state.history || []).forEach(function (hRow) {
+      (hRow.departed || []).forEach(function (d) {
+        if (!d.name) return;
+        out.push({ name: d.name, pos: d.pos, ovr: d.ovr, reason: d.reason, season: hRow.season,
+          career: careers[d.name.trim().toLowerCase()] || null });
+      });
+    });
+    return out.sort(function (a, b) {
+      return (int(b.season, 0, 9999) - int(a.season, 0, 9999)) ||
+        ((b.career ? b.career.standouts : 0) - (a.career ? a.career.standouts : 0));
+    });
   }
 
   /* What to call him on air, once there is enough of a season to say it. */
@@ -4100,6 +4197,7 @@
        still works and opens the merged screen narrowed to the portal. */
     else if (view === 'portal') html = renderRecruiting('portal');
     else if (view === 'class') html = renderClass();
+    else if (view === 'program') html = renderProgram();
     else if (view === 'show') html = renderShow();
     else if (view === 'settings') html = renderSettings();
     el.innerHTML = html;
@@ -4377,6 +4475,127 @@
       '<p style="color:var(--ink-2);font-size:var(--t-small);margin-bottom:10px"><b>Gone</b> means he is in the portal — he stops counting and the spot opens. <b>Might</b> is just a warning; he still counts until you tick Gone. Seniors are already leaving, so they are not listed as options.</p>' +
       '<div class="pick-list">' + body + '</div>' +
       '<div class="modal-actions"><span class="spacer"></span><button class="btn primary" data-action="close">Done</button></div>');
+  }
+
+  /* ---------- the program ----------
+     A dynasty is a long thing and the app only ever showed this week. Every
+     game logged is still here, so the record book costs nothing to keep --
+     it just had nowhere to be read. */
+  function renderProgram() {
+    var seasons = programSeasons();
+    var careers = careerPlayers().list;
+    var old = alumni();
+    var played = careers.reduce(function (a, r) { return a + r.games; }, 0);
+
+    var html = '<div class="view-head"><h1>Program</h1>' +
+      '<p class="sub">' + (seasons.length
+        ? numWord(seasons.length).charAt(0).toUpperCase() + numWord(seasons.length).slice(1) + ' ' + plural(seasons.length, 'season') + ' on record.'
+        : 'Nothing on record yet.') + ' Everything here is built from the games you have logged.</p></div>';
+
+    if (!seasons.length) {
+      return html + '<div class="card"><div class="empty"><b>No games logged yet</b>Add a game on the Show screen and this fills itself in — season by season, the best afternoons anybody has had, and where they went afterwards.</div></div>';
+    }
+
+    /* --- season by season --- */
+    var allW = 0, allL = 0, allT = 0;
+    seasons.forEach(function (r) { allW += r.w; allL += r.l; allT += r.t; });
+    html += '<div class="card"><div class="card-head"><h2>Season by season</h2>' +
+      '<span class="hint">All time: <b>' + allW + '-' + allL + (allT ? '-' + allT : '') + '</b></span></div>' +
+      '<div class="list">';
+    seasons.forEach(function (r) {
+      var best = r.games.filter(function (g) { return g.result === 'W'; })
+        .sort(function (a, b) { return gameMargin(b) - gameMargin(a); })[0];
+      var sub = [];
+      if (best) sub.push('Best win: ' + esc(best.opponent) + ' ' + int(best.scoreFor, 0, 999) + '–' + int(best.scoreAgainst, 0, 999));
+      if (r.history && (r.history.commits || []).length) sub.push((r.history.commits || []).length + ' signed');
+      if (r.history && (r.history.departed || []).length) sub.push((r.history.departed || []).length + ' left');
+      html += '<button class="item" data-action="season-games" data-id="' + esc(String(r.season)) + '">' +
+        '<span class="pos-badge">' + esc(String(r.season)) + '</span>' +
+        '<span class="who"><b>' + r.w + '-' + r.l + (r.t ? '-' + r.t : '') + '</b><span>' + sub.join(' · ') + '</span></span>' +
+        '<span class="meta"><span class="chip outline">' + r.games.length + ' ' + plural(r.games.length, 'game') + '</span></span>' +
+      '</button>';
+    });
+    html += '</div></div>';
+
+    /* --- the best afternoons anybody has had --- */
+    var days = careers.map(function (r) { return r.best; }).filter(Boolean)
+      .sort(function (a, b) { return (b.grade - a.grade) || (b.weight - a.weight); }).slice(0, 10);
+    if (days.length) {
+      html += '<div class="card"><div class="card-head"><h2>Best afternoons</h2><span class="hint">Graded against a game of your quarter length, not against a stat sheet.</span></div><div class="list">';
+      days.forEach(function (d, i) {
+        html += '<div class="item">' +
+          '<span class="pos-badge">' + esc(String(i + 1)) + '</span>' +
+          '<span class="who"><b>' + esc(d.name) + (d.pos ? ' <span class="chip outline">' + esc(d.pos) + '</span>' : '') + '</b>' +
+          '<span>' + esc(sentence(d.line || '')) + ' — ' + esc(d.season) + ', ' + (d.home ? 'vs ' : 'at ') + esc(d.opponent) + '</span></span>' +
+          '<span class="meta">' + (d.label ? '<span class="chip ' + (d.grade >= 3 ? 'good' : 'outline') + '">' + esc(cap1(d.label)) + '</span>' : '') + '</span>' +
+        '</div>';
+      });
+      html += '</div></div>';
+    }
+
+    /* --- careers, by what they did rather than by a rating --- */
+    var long = careers.filter(function (r) { return r.games >= 2; })
+      .sort(function (a, b) { return (b.standouts - a.standouts) || (b.games - a.games); }).slice(0, 10);
+    if (long.length) {
+      html += '<div class="card"><div class="card-head"><h2>Careers</h2><span class="hint">Everyone who has turned up more than once, by the afternoons they won.</span></div><div class="list">';
+      long.forEach(function (r) {
+        var span = r.first === r.last ? String(r.first) : r.first + '–' + r.last;
+        var line = seasonLine(r);
+        html += '<div class="item">' +
+          '<span class="pos-badge">' + esc(r.pos || '—') + '</span>' +
+          '<span class="who"><b>' + esc(r.name) + '</b><span>' + esc(span) + ' · ' + r.games + ' ' + plural(r.games, 'game') +
+            (line ? ' · ' + esc(line) : '') + '</span></span>' +
+          '<span class="meta">' + (r.standouts ? '<span class="chip good">' + r.standouts + ' big ' + plural(r.standouts, 'day') + '</span>' : '') +
+            (r.roughs ? '<span class="chip crit">' + r.roughs + ' rough</span>' : '') + '</span>' +
+        '</div>';
+      });
+      html += '</div></div>';
+    }
+
+    /* --- where they went --- */
+    html += '<div class="card"><div class="card-head"><h2>Alumni</h2><span class="hint">Everybody who has left, and what they did while they were here.</span></div>';
+    if (!old.length) {
+      html += '<div class="empty"><b>Nobody has left yet</b>They start appearing here after your first rollover at the end of a season.</div>';
+    } else {
+      html += '<div class="list">';
+      old.forEach(function (a) {
+        var c = a.career;
+        var line = c ? seasonLine(c) : '';
+        var sub = [String(a.season)];
+        if (c) sub.push(c.games + ' ' + plural(c.games, 'game'));
+        if (line) sub.push(line);
+        html += '<div class="item">' +
+          '<span class="pos-badge">' + esc(a.pos || '—') + '</span>' +
+          '<span class="who"><b>' + esc(a.name) + '</b><span>' + esc(sub.join(' · ')) + '</span></span>' +
+          '<span class="meta"><span class="chip outline">' + esc(a.reason || 'Left') + '</span>' +
+            (c && c.standouts ? '<span class="chip good">' + c.standouts + ' big ' + plural(c.standouts, 'day') + '</span>' : '') +
+            (a.ovr ? '<span class="ovr">' + int(a.ovr, 0, 99) + '</span>' : '') + '</span>' +
+        '</div>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+
+    html += '<p class="footer">' + played + ' ' + plural(played, 'performance') + ' logged across ' + seasons.length + ' ' + plural(seasons.length, 'season') + '.</p>';
+    return html;
+  }
+
+  /* One season's results, for when a line in the table raises a question. */
+  function seasonGamesModal(season) {
+    var rows = state.games.filter(function (x) { return String(x.season) === String(season); })
+      .sort(function (a, b) { return int(a.week, 0, 99) - int(b.week, 0, 99); });
+    if (!rows.length) return;
+    openModal('<h2>' + esc(String(season)) + '</h2><div class="list">' +
+      rows.map(function (g) {
+        var cls = g.result === 'W' ? 'good' : g.result === 'L' ? 'crit' : 'outline';
+        return '<button class="item" data-action="script" data-id="' + esc(g.id) + '">' +
+          '<span class="pos-badge">W' + int(g.week, 0, 99) + '</span>' +
+          '<span class="who"><b>' + (g.home ? 'vs ' : 'at ') + esc(g.opponent) + '</b><span>' +
+            esc((g.performances || []).filter(function (p) { return p.name; }).length + ' ' + plural((g.performances || []).filter(function (p) { return p.name; }).length, 'player') + ' logged') + '</span></span>' +
+          '<span class="meta"><span class="chip ' + cls + '">' + int(g.scoreFor, 0, 999) + '–' + int(g.scoreAgainst, 0, 999) + '</span></span>' +
+        '</button>';
+      }).join('') +
+      '</div><div class="modal-actions"><span class="spacer"></span><button class="btn primary" data-action="close">Done</button></div>');
   }
 
   function renderRecruiting(forced) {
@@ -4951,6 +5170,7 @@
       hypeSlider(g) +
       '<div id="voiceArea" class="voice-area" data-id="' + g.id + '"></div>' +
       '<div class="modal-actions">' +
+        '<button class="btn" data-action="fix-result" data-id="' + g.id + '">Fix the result</button>' +
         '<button class="btn" data-action="rewrite-script" data-id="' + g.id + '">Rewrite from the stats</button>' +
         (window.WarRoomVoice && showCfg().writeModel
           ? '<button class="btn" data-action="write-script" data-id="' + g.id + '">' + icon('spin') + 'Write it with Gemini</button>'
@@ -6235,6 +6455,13 @@
         var lw = state.schedule.filter(function (w) { return w.id === id; })[0];
         if (lw) gameModal(null, lw);
         break;
+      /* Straight from the script to the stats behind it, and straight back
+         to the script when it is saved -- which save-game already does. */
+      case 'season-games': seasonGamesModal(id); break;
+      case 'fix-result':
+        var fg = state.games.filter(function (x) { return x.id === id; })[0];
+        if (fg) { closeModal(); gameModal(fg); }
+        break;
       case 'edit-game':
         var eg = state.games.filter(function (x) { return x.id === id; })[0];
         if (eg) gameModal(eg);
@@ -6558,6 +6785,9 @@
     namedPlayers: namedPlayers,
     gradeLine: gradeLine,
     statsOf: statsOf,
+    careerPlayers: careerPlayers,
+    programSeasons: programSeasons,
+    alumni: alumni,
     teamContext: teamContext,
     quarterScale: quarterScale,
     seasonPlayers: seasonPlayers,

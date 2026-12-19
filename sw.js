@@ -12,7 +12,7 @@
    miss.
    --------------------------------------------------------------- */
 
-var CACHE = 'warroom-v39';
+var CACHE = 'warroom-v40';
 
 var ASSETS = [
   './',

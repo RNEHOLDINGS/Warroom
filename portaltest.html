@@ -7,7 +7,7 @@
   <nav class="nav" id="nav">
     <button class="nav-btn" data-view="home">Needs</button><button class="nav-btn" data-view="roster">Roster</button>
     <button class="nav-btn" data-view="board">Recruiting</button><button class="nav-btn" data-view="portal">Portal</button>
-    <button class="nav-btn" data-view="class">Class</button>
+    <button class="nav-btn" data-view="class">Class</button><button class="nav-btn" data-view="program">Program</button>
   </nav>
   <button class="icon-toggle" data-view="settings" id="settingsBtn"></button>
   <button class="icon-toggle" id="themeToggle"></button>
@@ -231,6 +231,74 @@
     ok(st2.players.every(function (p) { return !p.risk; }), 'advancing clears last season worries');
     ok(st2.players.filter(function (p) { return p.name === guyName; }).length === 0, 'the portal player actually left');
     ok(st2.players.every(function (p) { return p.exit === ''; }), 'no exits carried over');
+
+    /* --- the program's own record ------------------------------------
+       Every performance ever typed in was already filed under the game it
+       happened in. Adding them up across seasons costs nothing to keep; it
+       just had nowhere to be read. */
+    var st9 = W.state();
+    st9.games = []; st9.history = [];
+    [2026, 2027].forEach(function (seas) {
+      for (var wk = 1; wk <= 4; wk++) {
+        var big = wk !== 3;
+        st9.games.push({
+          id: 'pg' + seas + wk, season: seas, week: wk, opponent: 'Rival ' + wk, home: wk % 2 === 0,
+          result: big ? 'W' : 'L', scoreFor: big ? 31 : 13, scoreAgainst: big ? 17 : 27,
+          yardsFor: 400, yardsAgainst: 330, toFor: 1, toAgainst: 1,
+          performances: [
+            { name: 'Ace Moreno', pos: 'WR', line: big ? '9 catches, 148 yds, 2 TD' : '2 catches, 11 yds', verdict: big ? 'standout' : 'struggled' },
+            { name: 'Gus Hale', pos: 'EDGE', line: big ? '7 tackles, 3 sacks' : '2 tackles', verdict: big ? 'standout' : 'solid' },
+            { name: 'Walt Pike', pos: 'LT', line: big ? '0 sacks allowed' : '3 sacks allowed', verdict: big ? 'solid' : 'struggled' }
+          ]
+        });
+      }
+      st9.history.push({ season: seas, commits: [], dropped: 0, stories: [],
+        departed: seas === 2026 ? [{ name: 'Walt Pike', pos: 'LT', ovr: 86, reason: 'Graduated' }] : [] });
+    });
+    W.setView('program');
+    var prog = q('#view').textContent;
+    ok(/Season by season/.test(prog), 'there is a program screen');
+    ok(/All time: 6-2/.test(prog), 'it adds every season up', (prog.match(/All time: [\d-]+/) || [''])[0]);
+    ok(prog.indexOf('2027') >= 0 && prog.indexOf('2026') >= 0, 'and lists each one');
+
+    var careers = W.careerPlayers();
+    var ace = careers.byKey['ace moreno'];
+    ok(ace && ace.games === 8 && ace.standouts === 6, 'a career is every game he played, not this season', ace && (ace.games + ' games, ' + ace.standouts + ' big'));
+    ok(ace.first === 2026 && ace.last === 2027, 'across the seasons he played them in', ace.first + '-' + ace.last);
+    ok(ace.t.recYds === 6 * 148 + 2 * 11, 'with his numbers added up', ace.t.recYds);
+    ok(ace.best && ace.best.grade >= 3 && /148/.test(ace.best.line), 'and his best afternoon picked out of them', ace.best && ace.best.line);
+
+    /* the bug the record book found: a lineman does not record sacks */
+    var pike = careers.byKey['walt pike'];
+    ok(pike && pike.t.sacks == null, 'the left tackle has no sacks to his name', JSON.stringify(pike && pike.t));
+    ok(careers.byKey['gus hale'].t.sacks === 18, 'while the edge rusher keeps his', careers.byKey['gus hale'].t.sacks);
+
+    ok(/Alumni/.test(prog) && /Walt Pike/.test(prog), 'everybody who left is listed');
+    ok(/Graduated/.test(prog), 'with how they went out');
+    var al = W.alumni();
+    ok(al.length === 1 && al[0].career && al[0].career.games === 8,
+      'and an alumnus carries what he actually did here, not just a name and a reason',
+      JSON.stringify(al.map(function (x) { return x.name + ':' + (x.career ? x.career.games : 0); })));
+
+    click('[data-action="season-games"][data-id="2027"]');
+    ok(/Rival 1/.test(q('#modal').textContent), 'a season opens the games behind it', q('#modal').textContent.slice(0, 60));
+    click('#modal [data-action="close"]');
+
+    /* --- a wrong result is fixed from the script that showed it up ----
+       Where you notice a bad score is while reading the script it
+       produced, and from there the game was three screens away. */
+    W.setView('show');
+    click('[data-action="script"][data-id="pg20271"]');
+    ok(!!q('[data-action="fix-result"]'), 'the script dialog offers to fix the result behind it');
+    click('[data-action="fix-result"]');
+    ok(!!q('#g-sf'), 'which opens the game itself');
+    q('#g-sf').value = '45';
+    click('[data-action="save-game"]');
+    ok(W.state().games.filter(function (g) { return g.id === 'pg20271'; })[0].scoreFor === 45, 'saving writes the corrected score');
+    ok(/45/.test(q('#scriptBox').value), 'and it comes straight back to the script, rewritten with it in',
+      (q('#scriptBox').value.match(/.{0,40}45.{0,20}/) || [''])[0]);
+    click('[data-action="close"]');
+
     finish();
   } catch (e) { out.push('EXC ' + (e && e.stack || e)); fails++; finish(); }
 })();

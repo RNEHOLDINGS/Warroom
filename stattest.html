@@ -32,7 +32,23 @@
   function click(sel) { var el = q(sel); if (!el) { ok(false, 'element ' + sel, 'missing'); return; } el.click(); }
   function finish() {
     out.push(fails ? 'RESULT FAIL ' + fails : 'RESULT PASS'); render();
-    try { localStorage.setItem('warroom.testresult', out.join(String.fromCharCode(10))); } catch (e) {}
+    try {
+    /* --- a sack belongs to whoever the line says ---------------------
+       "3 sacks allowed" is how a left tackle's bad afternoon gets written,
+       and it was read as three sacks made. It only showed once careers were
+       added up across seasons: a lineman with 21 sacks in twenty games. */
+    var sacksOf = function (line, pos) { var st = W.statsOf(line, pos); return { made: st.sacks, allowed: st.sacksAllowed, taken: st.sacked }; };
+    var lt = sacksOf('3 sacks allowed', 'LT');
+    ok(lt.made == null && lt.allowed === 3, 'a lineman who allowed three sacks is not credited with three', JSON.stringify(lt));
+    var lt2 = sacksOf('gave up 2 sacks', 'RT');
+    ok(lt2.made == null && lt2.allowed === 2, 'however the line is worded', JSON.stringify(lt2));
+    var lt3 = sacksOf('2 sacks', 'LG');
+    ok(lt3.made == null && lt3.allowed === 2, 'and a bare count on a lineman is one he gave up, because that is the job', JSON.stringify(lt3));
+    var edge = sacksOf('6 tackles, 2 sacks', 'EDGE');
+    ok(edge.made === 2 && edge.allowed == null, 'an edge rusher still records his own', JSON.stringify(edge));
+    var qbs = sacksOf('18/30, 200 yds, sacked 4 times', 'QB');
+    ok(qbs.taken === 4 && qbs.made == null, 'and a quarterback is the one taking them', JSON.stringify(qbs));
+ localStorage.setItem('warroom.testresult', out.join(String.fromCharCode(10))); } catch (e) {}
     window.__done = true;
     if (location.search.indexOf('close') >= 0) setTimeout(function () { window.close(); }, 300);
   }
@@ -47,6 +63,7 @@
       ['19 car, 168 yds, 2 rush TDs', '19 carries, 168 yards, 2 rushing touchdowns'],
       ['7 rec 112 rec yds 1 rec TD', '7 catches 112 receiving yards 1 receiving touchdown'],
       ['2 sacks, 1 FF, 3 TFL, 1 PBU', '2 sacks, 1 forced fumble, 3 tackles for loss, 1 pass breakup'],
+      ['3 sacks allowed', '3 sacks allowed'],
       ['3TD 2INT', '3 touchdowns 2 interceptions'],
       ['2 INTs', '2 interceptions'],
       ['FG 3/4, lng 52', 'field goal 3 of 4, a long of 52'],
